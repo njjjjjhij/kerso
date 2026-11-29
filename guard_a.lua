@@ -58,11 +58,12 @@ local C = {
 local CFG = {
 	dist = 3.2, -- sit this far in front of them
 	lunge = 1.7, -- step in this close when they rise
-	speed = 26, -- walk speed while guarding
+	speed = 26, -- how fast you track them
 	face = true, -- keep your body turned at them
 	hold = 0.22, -- block hold time
 	cd = 0.3, -- cooldown between blocks
-	airMax = 0.7, -- airborne this long with the ball = real shot
+	airMax = 1, -- no ball visible: airborne this long = shot
+	reach = 9, -- do not bother blocking from further than this
 	key = Enum.KeyCode.K,
 	gui = true, -- also tap the game on screen block button
 	remote = true, -- also try block remotes
@@ -73,7 +74,7 @@ local CFG = {
 local G = {
 	on = false, target = nil, lock = nil, phase = "off", air = 0, hold = 0,
 	cd = 0, lost = 0, blocks = 0, saved = nil, move = Vector3.zero,
-	onDef = false, sawBall = false, stuck = 0, mode = "vel",
+	onDef = false, sawBall = false,
 }
 
 local function char()
@@ -314,39 +315,31 @@ local function guardSpot(tPos)
 	return tPos - away.Unit * want
 end
 
-local function driveTo(point, dt)
+-- move by writing the root position ourselves: no controller can overwrite it
+local function driveTo(point, dt, facePoint)
 	local r, h = root(), hum()
 	if not (r and h) then
 		return
 	end
-	local d = Vector3.new(point.X - r.Position.X, 0, point.Z - r.Position.Z)
+	local pos = r.Position
+	local d = Vector3.new(point.X - pos.X, 0, point.Z - pos.Z)
 	local m = d.Magnitude
 	local dir = Vector3.zero
-	if m > 0.15 then
+	if m > 0.12 then
+		local sp = m > 7 and CFG.speed * 1.6 or CFG.speed
+		local np = pos + d.Unit * math.min(m, sp * dt)
 		dir = d.Unit * math.clamp(m * 0.7, 0, 1)
-	end
-	G.move = G.move:Lerp(dir, math.clamp(dt * 12, 0, 1))
-
-	-- games overwrite Humanoid:Move every frame, so push velocity instead
-	if G.mode == "cf" then
-		local goal = CFrame.new(Vector3.new(point.X, r.Position.Y, point.Z))
-		r.CFrame = r.CFrame:Lerp(goal, math.clamp(dt * 10, 0, 1))
-		h:Move(G.move)
-		return
-	end
-
-	local cur = r.AssemblyLinearVelocity
-	r.AssemblyLinearVelocity = Vector3.new(G.move.X * CFG.speed, cur.Y, G.move.Z * CFG.speed)
-	h:Move(G.move)
-
-	if m > 1.5 and dir.Magnitude > 0.25 then
-		G.stuck = Vector3.new(cur.X, 0, cur.Z).Magnitude < 0.8 and (G.stuck + dt) or 0
-		if G.stuck > 0.6 then
-			G.mode, G.stuck = "cf", 0
+		local look = facePoint and Vector3.new(facePoint.X, np.Y, facePoint.Z)
+		if CFG.face and look and (look - np).Magnitude > 0.2 then
+			h.AutoRotate = false
+			r.CFrame = CFrame.lookAt(np, look)
+		else
+			r.CFrame = CFrame.new(np) * r.CFrame.Rotation
 		end
-	else
-		G.stuck = 0
 	end
+	h:Move(dir)
+	local v = r.AssemblyLinearVelocity
+	r.AssemblyLinearVelocity = Vector3.new(0, v.Y, 0)
 end
 
 local function halt()
@@ -360,17 +353,31 @@ local function halt()
 	end
 end
 
-local function faceTo(point, dt)
-	local r, h = root(), hum()
-	if not (r and h) then
-		return
+-- last resort ball finder: anything small leaving their hands going up
+local oparams = OverlapParams.new()
+oparams.FilterType = Enum.RaycastFilterType.Exclude
+oparams.MaxParts = 30
+local shotAt = 0
+local function shotThing(tr)
+	if os.clock() - shotAt < 0.05 then
+		return false
 	end
-	local flat = Vector3.new(point.X, r.Position.Y, point.Z)
-	if (flat - r.Position).Magnitude < 0.25 then
-		return
+	shotAt = os.clock()
+	local mc = char()
+	oparams.FilterDescendantsInstances = mc and { mc } or {}
+	local center = tr.Position + Vector3.new(0, 2.5, 0)
+	local ok, parts = pcall(function()
+		return World:GetPartBoundsInRadius(center, CFG.reach, oparams)
+	end)
+	if not ok or not parts then
+		return false
 	end
-	h.AutoRotate = false
-	r.CFrame = r.CFrame:Lerp(CFrame.lookAt(r.Position, flat), math.clamp(dt * 14, 0, 1))
+	for _, p in ipairs(parts) do
+		if p.AssemblyLinearVelocity.Y > 9 and p.Size.Magnitude < 16 then
+			return true
+		end
+	end
+	return false
 end
 
 local function stopAll()
@@ -383,7 +390,6 @@ local function stopAll()
 	end
 	G.move = Vector3.zero
 	G.air, G.hold, G.cd = 0, 0, 0
-	G.stuck, G.mode = 0, "vel"
 	G.target, G.lock, G.onDef = nil, nil, false
 end
 
@@ -458,10 +464,7 @@ local function step(dt)
 		G.saved = h.WalkSpeed
 	end
 	h.WalkSpeed = math.max(h.WalkSpeed, CFG.speed)
-	driveTo(guardSpot(tr.Position), dt)
-	if CFG.face then
-		faceTo(tr.Position, dt)
-	end
+	driveTo(guardSpot(tr.Position), dt, tr.Position)
 
 	-- defense only: they have to be holding the ball
 	local onDef = (holder ~= nil and holder == t) or (not G.sawBall)
@@ -471,15 +474,14 @@ local function step(dt)
 	local detached = ball and ballD > 4.5
 	local flying = ball and (vel.Y > 5 or ball.Position.Y > head)
 	local rising = ball and vel.Y > 6
+	local reach = (tr.Position - r.Position).Magnitude
 
-	if onDef or not CFG.defOnly then
-		if detached and flying then
+	-- only a real release counts: the ball leaves their hands and goes up.
+	-- a pump fake keeps the ball in hand, so nothing fires.
+	if onDef and reach < CFG.reach then
+		if (ball and (rising or (detached and flying))) or taggedShot(ball) or shotThing(tr) then
 			doBlock("release")
-		elseif rising then
-			doBlock("rise")
-		elseif taggedShot(ball) and ballD > 3.4 then
-			doBlock("tag")
-		elseif onDef and G.air > CFG.airMax and held then
+		elseif not ball and G.air > CFG.airMax and held then
 			doBlock("air")
 		end
 	end
