@@ -73,7 +73,7 @@ local CFG = {
 local G = {
 	on = false, target = nil, lock = nil, phase = "off", air = 0, hold = 0,
 	cd = 0, lost = 0, blocks = 0, saved = nil, move = Vector3.zero,
-	onDef = false, sawBall = false,
+	onDef = false, sawBall = false, stuck = 0, mode = "vel",
 }
 
 local function char()
@@ -321,9 +321,43 @@ local function driveTo(point, dt)
 	end
 	local d = Vector3.new(point.X - r.Position.X, 0, point.Z - r.Position.Z)
 	local m = d.Magnitude
-	local dir = m > 0.08 and d.Unit * math.clamp(m * 0.7, 0, 1) or Vector3.zero
+	local dir = Vector3.zero
+	if m > 0.15 then
+		dir = d.Unit * math.clamp(m * 0.7, 0, 1)
+	end
 	G.move = G.move:Lerp(dir, math.clamp(dt * 12, 0, 1))
+
+	-- games overwrite Humanoid:Move every frame, so push velocity instead
+	if G.mode == "cf" then
+		local goal = CFrame.new(Vector3.new(point.X, r.Position.Y, point.Z))
+		r.CFrame = r.CFrame:Lerp(goal, math.clamp(dt * 10, 0, 1))
+		h:Move(G.move)
+		return
+	end
+
+	local cur = r.AssemblyLinearVelocity
+	r.AssemblyLinearVelocity = Vector3.new(G.move.X * CFG.speed, cur.Y, G.move.Z * CFG.speed)
 	h:Move(G.move)
+
+	if m > 1.5 and dir.Magnitude > 0.25 then
+		G.stuck = Vector3.new(cur.X, 0, cur.Z).Magnitude < 0.8 and (G.stuck + dt) or 0
+		if G.stuck > 0.6 then
+			G.mode, G.stuck = "cf", 0
+		end
+	else
+		G.stuck = 0
+	end
+end
+
+local function halt()
+	local r, h = root(), hum()
+	if r then
+		local v = r.AssemblyLinearVelocity
+		r.AssemblyLinearVelocity = Vector3.new(0, v.Y, 0)
+	end
+	if h then
+		h:Move(Vector3.zero)
+	end
 end
 
 local function faceTo(point, dt)
@@ -340,17 +374,16 @@ local function faceTo(point, dt)
 end
 
 local function stopAll()
+	halt()
 	local h = hum()
-	if h then
-		h:Move(Vector3.zero)
-		if G.saved then
-			h.WalkSpeed = G.saved
-			h.AutoRotate = true
-			G.saved = nil
-		end
+	if h and G.saved then
+		h.WalkSpeed = G.saved
+		h.AutoRotate = true
+		G.saved = nil
 	end
 	G.move = Vector3.zero
 	G.air, G.hold, G.cd = 0, 0, 0
+	G.stuck, G.mode = 0, "vel"
 	G.target, G.lock, G.onDef = nil, nil, false
 end
 
@@ -372,7 +405,7 @@ local function step(dt)
 	local meChar = char()
 	local myHand = meChar and handOf(meChar)
 	if ball and myHand and (myHand.Position - ball.Position).Magnitude < 5 then
-		h:Move(Vector3.zero)
+		halt()
 		G.phase = "you have it"
 		G.target, G.air = nil, 0
 		return
@@ -408,7 +441,7 @@ local function step(dt)
 	local t = G.target
 	local tc, th, tr, tAlive = alive(t)
 	if not (tAlive and tr) then
-		h:Move(Vector3.zero)
+		halt()
 		G.phase = "no target"
 		return
 	end
