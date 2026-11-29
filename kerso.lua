@@ -86,7 +86,7 @@ local DEFAULTS = {
 		mode = "Always",
 		key = Enum.KeyCode.E,
 		fov = 160,
-		smooth = 18,
+		smooth = 12,
 		pred = 0.08,
 		sticky = 1,
 		range = 600,
@@ -973,7 +973,10 @@ local aimTarget = nil
 local aimToggle = false
 local nextScan = 0
 local nextSwitch = 0
-local lastAimCF = nil
+local camCF = nil
+local aimPoint = nil
+local aimVel = nil
+local aimLose = 0
 
 local function aimActive()
 	if not S.aim.on then
@@ -997,6 +1000,7 @@ local rageLost = 0
 
 local function camRelease()
 	rageLost = 0
+	camCF = nil
 	if rageSaved == nil then
 		return
 	end
@@ -1007,7 +1011,6 @@ local function camRelease()
 		end)
 	end
 	rageSaved = nil
-	lastAimCF = nil
 end
 
 local function ragePick()
@@ -1086,7 +1089,7 @@ local function rageStep(dt)
 		dir = dir.Unit
 	end
 	local goal = CFrame.lookAt(subject - dir * dist, goalPos)
-	lastAimCF = goal
+	camCF = goal
 	c.CFrame = goal
 	if S.rage.auto then
 		local now = os.clock()
@@ -1103,21 +1106,33 @@ local function rageStep(dt)
 end
 
 local function updateAim(dt)
+	dt = math.clamp(dt or 0.016, 0.001, 0.05)
 	if not aimActive() then
 		aimTarget = nil
-		lastAimCF = nil
+		aimPoint = nil
+		aimVel = nil
+		aimLose = 0
+		camCF = nil
 		return
 	end
 	local now = os.clock()
+	local part = aimTarget and aimSpot(aimTarget)
 	if aimTarget then
-		local held = aimSpot(aimTarget)
-		if not targetOk(aimTarget) or not held or not inRange(held) then
-			aimTarget = nil
+		if not targetOk(aimTarget) or not part or not inRange(part) then
+			aimLose = aimLose + dt
+			if aimLose >= 0.18 then
+				aimTarget, aimPoint, aimVel, aimLose = nil, nil, nil, 0
+				part = nil
+			end
+		else
+			aimLose = 0
 		end
 	end
 	if not aimTarget and now >= nextScan then
-		nextScan = now + 0.04
+		nextScan = now + 0.05
 		aimTarget = pickTarget()
+		aimPoint = nil
+		aimVel = nil
 		if aimTarget then
 			nextSwitch = now + math.max(S.aim.sticky, 0.15)
 		end
@@ -1131,33 +1146,48 @@ local function updateAim(dt)
 			local heldScreen = heldPart and screenOf(heldPart)
 			local newPart = aimSpot(better)
 			local newScreen = newPart and screenOf(newPart)
-			if newScreen and (not heldScreen or (newScreen - center).Magnitude < (heldScreen - center).Magnitude * 0.6) then
+			if newScreen and (not heldScreen or (newScreen - center).Magnitude + 25 < (heldScreen - center).Magnitude * 0.6) then
 				aimTarget = better
+				aimPoint = nil
+				aimVel = nil
 			end
 		end
 	end
 	if not aimTarget then
-		lastAimCF = nil
+		camCF = nil
 		return
 	end
-	local part = aimSpot(aimTarget)
+	part = part or aimSpot(aimTarget)
 	local c = cam()
 	if not part or not c then
+		camCF = nil
 		return
 	end
-	local origin = c.CFrame.Position
-	local goalPos = part.Position + part.AssemblyLinearVelocity * S.aim.pred
-	if (goalPos - origin).Magnitude < 0.2 then
+	local char = aimTarget.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local vel = (root and root.AssemblyLinearVelocity) or part.AssemblyLinearVelocity
+	if vel.Magnitude > 160 then
+		vel = vel.Unit * 160
+	end
+	aimVel = aimVel and aimVel:Lerp(vel, math.clamp(dt * 10, 0, 1)) or vel
+	local goalPos = part.Position + aimVel * math.clamp(S.aim.pred, 0, 0.4)
+	aimPoint = aimPoint and aimPoint:Lerp(goalPos, math.clamp(dt * 22, 0, 1)) or goalPos
+	local cur = c.CFrame
+	if (aimPoint - cur.Position).Magnitude < 0.3 then
+		camCF = nil
 		return
 	end
-	local ok, goal = pcall(CFrame.lookAt, origin, goalPos)
+	local ok, goal = pcall(CFrame.lookAt, cur.Position, aimPoint)
 	if not ok then
+		camCF = nil
 		return
 	end
-	local alpha = 1 - math.exp(-math.max(S.aim.smooth, 1) * math.clamp(dt, 0.001, 0.12))
-	local wanted = c.CFrame:Lerp(goal, math.clamp(alpha, 0, 1))
-	lastAimCF = wanted
-	c.CFrame = wanted
+	local alpha = 1 - math.exp(-math.clamp(S.aim.smooth, 1, 40) * dt)
+	if math.acos(math.clamp(cur.LookVector:Dot(goal.LookVector), -1, 1)) < math.rad(0.6) then
+		alpha = 1
+	end
+	camCF = cur:Lerp(goal, math.clamp(alpha, 0, 1))
+	c.CFrame = camCF
 end
 
 -- =========================================================
@@ -1802,7 +1832,7 @@ unload = function()
 		if hum then
 			hum.WalkSpeed = 16
 		end
-		lastAimCF = nil
+		camCF = nil
 		pcall(function()
 			RunService:UnbindFromRenderStep("KersoAim")
 		end)
@@ -1851,11 +1881,17 @@ end)
 pcall(function()
 	if RunService.PreRender then
 		bind(RunService.PreRender, function()
-			if lastAimCF then
-				local c = cam()
-				if c then
-					c.CFrame = lastAimCF
-				end
+			if not camCF then
+				return
+			end
+			local c = cam()
+			if not c then
+				return
+			end
+			local pos = (c.CFrame.Position - camCF.Position).Magnitude
+			local dot = c.CFrame.LookVector:Dot(camCF.LookVector)
+			if pos > 0.08 or dot < 0.9995 then
+				c.CFrame = camCF
 			end
 		end)
 	end
