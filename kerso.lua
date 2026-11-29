@@ -114,9 +114,25 @@ local DEFAULTS = {
 		airOnly = false,
 		jumpCd = 0.15,
 	},
+	rage = {
+		on = false,
+		fov = 420,
+		range = 800,
+		auto = false,
+	},
+	silent = {
+		on = false,
+		size = 2,
+		range = 700,
+	},
+	skin = {
+		on = false,
+		mode = "Weapon",
+		color = "Gold",
+	},
 }
 
-local S = { aim = {}, esp = {}, mov = {} }
+local S = { aim = {}, esp = {}, mov = {}, rage = {}, silent = {}, skin = {} }
 for group, values in pairs(DEFAULTS) do
 	for k, v in pairs(values) do
 		S[group][k] = v
@@ -336,8 +352,12 @@ round(fovRing, 9999)
 edge(fovRing, C.accent, 1, 0.55)
 
 local function refreshFov()
-	fovRing.Size = UDim2.fromOffset(S.aim.fov * 2, S.aim.fov * 2)
-	fovRing.Visible = S.aim.on and S.aim.showFov
+	local r = S.aim.fov
+	if S.rage.on then
+		r = S.rage.fov
+	end
+	fovRing.Size = UDim2.fromOffset(r * 2, r * 2)
+	fovRing.Visible = (S.aim.on or S.rage.on) and S.aim.showFov
 end
 
 -- =========================================================
@@ -939,7 +959,7 @@ local function pickTarget()
 				local sp = screenOf(part)
 				if sp then
 					local d = (sp - center).Magnitude
-					if d <= S.aim.fov and d < bestD and visibleTo(pl, part) then
+					if d <= S.aim.fov + 2 and d < bestD and visibleTo(pl, part) then
 						best, bestD = pl, d
 					end
 				end
@@ -967,6 +987,119 @@ local function aimActive()
 		return aimToggle
 	end
 	return UIS:IsKeyDown(S.aim.key)
+end
+
+-- ragebot
+
+local rageSaved = nil
+local nextRageShot = 0
+local rageLost = 0
+
+local function camRelease()
+	rageLost = 0
+	if rageSaved == nil then
+		return
+	end
+	local c = cam()
+	if c then
+		pcall(function()
+			c.CameraType = rageSaved
+		end)
+	end
+	rageSaved = nil
+	lastAimCF = nil
+end
+
+local function ragePick()
+	local c = cam()
+	if not c then
+		return nil
+	end
+	local vp = c.ViewportSize
+	local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+	local best, bestD = nil, math.huge
+	for _, pl in ipairs(Players:GetPlayers()) do
+		if targetOk(pl) then
+			local char = pl.Character
+			local head = char and (char:FindFirstChild("Head") or char:FindFirstChild("UpperTorso") or char:FindFirstChild("HumanoidRootPart"))
+			if head then
+				local myRoot = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+				local dist = myRoot and (head.Position - myRoot.Position).Magnitude or 0
+				if dist <= S.rage.range then
+					local sp, front = c:WorldToViewportPoint(head.Position)
+					if front then
+						local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+						if d <= S.rage.fov and d < bestD then
+							best, bestD = pl, d
+						end
+					end
+				end
+			end
+		end
+	end
+	return best
+end
+
+local function rageStep(dt)
+	if not S.rage.on then
+		camRelease()
+		return
+	end
+	local c = cam()
+	if not c then
+		return
+	end
+	local pl = ragePick()
+	local part = nil
+	if pl then
+		local char = pl.Character
+		part = char and (char:FindFirstChild("Head") or char:FindFirstChild("UpperTorso") or char:FindFirstChild("HumanoidRootPart"))
+	end
+	if not part then
+		rageLost = rageLost + math.clamp(dt or 0.016, 0, 0.1)
+		if rageLost > 0.35 then
+			camRelease()
+		end
+		return
+	end
+	rageLost = 0
+	if rageSaved == nil then
+		rageSaved = c.CameraType
+	end
+	if c.CameraType ~= Enum.CameraType.Scriptable then
+		pcall(function()
+			c.CameraType = Enum.CameraType.Scriptable
+		end)
+	end
+	local myChar = LP.Character
+	local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+	local subject = myRoot and (myRoot.Position + Vector3.new(0, 1.4, 0)) or c.CFrame.Position
+	local goalPos = part.Position
+	local dist = (c.CFrame.Position - subject).Magnitude
+	if dist < 3 or dist > 14 then
+		dist = 6.5
+	end
+	local dir = goalPos - subject
+	if dir.Magnitude < 0.8 then
+		dir = c.CFrame.LookVector
+	else
+		dir = dir.Unit
+	end
+	local goal = CFrame.lookAt(subject - dir * dist, goalPos)
+	lastAimCF = goal
+	c.CFrame = goal
+	if S.rage.auto then
+		local now = os.clock()
+		if now >= nextRageShot then
+			nextRageShot = now + 0.1
+			local tool = myChar and myChar:FindFirstChildOfClass("Tool")
+			if tool then
+				pcall(function()
+					tool:Activate()
+				end)
+			end
+		end
+	end
 end
 
 local function updateAim(dt)
@@ -1214,6 +1347,205 @@ local function updateEsp(dt)
 end
 
 -- =========================================================
+-- silent aim
+-- =========================================================
+
+local silentState = {}
+local silentAcc = 0
+
+local function dropSilent(pl)
+	local e = silentState[pl]
+	if not e then
+		return
+	end
+	silentState[pl] = nil
+	if e.weld then
+		e.weld:Destroy()
+	end
+	if e.part then
+		e.part:Destroy()
+	end
+end
+
+local function silentStep(dt)
+	if not S.silent.on then
+		if next(silentState) ~= nil then
+			for pl in pairs(silentState) do
+				dropSilent(pl)
+			end
+		end
+		return
+	end
+	silentAcc = silentAcc + dt
+	if silentAcc < 0.25 then
+		return
+	end
+	silentAcc = 0
+	local size = math.clamp(S.silent.size, 1, 5) * 1.7
+	local myRoot = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+	for _, pl in ipairs(Players:GetPlayers()) do
+		local char = pl.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local head = char and char:FindFirstChild("Head")
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		local ok = pl ~= LP and char and hum and head and root and hum.Health > 0
+		if ok and S.aim.team and LP.Team and pl.Team == LP.Team then
+			ok = false
+		end
+		if ok and myRoot then
+			ok = (root.Position - myRoot.Position).Magnitude <= S.silent.range
+		end
+		if ok then
+			local e = silentState[pl]
+			if not e or e.head ~= head or not e.part.Parent or e.part.Parent ~= char then
+				dropSilent(pl)
+				local part = inst("Part", {
+					Name = "KersoHitbox",
+					Size = Vector3.new(size, size, size),
+					Transparency = 1,
+					Material = Enum.Material.SmoothPlastic,
+					CanCollide = false,
+					CanTouch = false,
+					Massless = true,
+					CastShadow = false,
+					Anchored = true,
+					CFrame = head.CFrame,
+					TopSurface = Enum.SurfaceType.Smooth,
+					BottomSurface = Enum.SurfaceType.Smooth,
+					Parent = char,
+				})
+				local weld = inst("Weld", { Part0 = head, Part1 = part, CFrame = CFrame.new() }, part)
+				part.Anchored = false
+				silentState[pl] = { part = part, weld = weld, head = head }
+			else
+				e.part.Size = Vector3.new(size, size, size)
+			end
+		else
+			dropSilent(pl)
+		end
+	end
+end
+
+-- =========================================================
+-- skin changer
+-- =========================================================
+
+local SKINS = {
+	Gold = Color3.fromRGB(255, 196, 64),
+	Teal = Color3.fromRGB(45, 212, 191),
+	Red = Color3.fromRGB(244, 92, 92),
+	Purple = Color3.fromRGB(168, 120, 255),
+	White = Color3.fromRGB(240, 244, 248),
+}
+
+local BODY_PARTS = {
+	Head = true,
+	Torso = true,
+	UpperTorso = true,
+	LowerTorso = true,
+	LeftHand = true,
+	RightHand = true,
+	LeftFoot = true,
+	RightFoot = true,
+	LeftUpperArm = true,
+	LeftLowerArm = true,
+	RightUpperArm = true,
+	RightLowerArm = true,
+	LeftUpperLeg = true,
+	LeftLowerLeg = true,
+	RightUpperLeg = true,
+	RightLowerLeg = true,
+}
+
+local skinSaved = {}
+local skinAcc = 0
+local skinHL = nil
+
+local function skinRestore()
+	for part, old in pairs(skinSaved) do
+		if part.Parent then
+			part.Color = old[1]
+			part.Material = old[2]
+		end
+	end
+	skinSaved = {}
+	if skinHL then
+		skinHL:Destroy()
+		skinHL = nil
+	end
+end
+
+local function skinStep(dt)
+	if not S.skin.on then
+		if next(skinSaved) ~= nil then
+			skinRestore()
+		end
+		return
+	end
+	local rainbow = S.skin.color == "Rainbow"
+	skinAcc = skinAcc + dt
+	if skinAcc < (rainbow and 0.06 or 0.4) then
+		return
+	end
+	skinAcc = 0
+	local col
+	if rainbow then
+		col = Color3.fromHSV((os.clock() * 0.25) % 1, 0.72, 1)
+	else
+		col = SKINS[S.skin.color] or SKINS.Gold
+	end
+	local char = LP.Character
+	if not char then
+		return
+	end
+	local mode = S.skin.mode
+	local tool = char:FindFirstChildOfClass("Tool")
+	if tool and (mode == "Weapon" or mode == "Both") then
+		for _, d in ipairs(tool:GetDescendants()) do
+			if d:IsA("BasePart") then
+				if not skinSaved[d] then
+					skinSaved[d] = { d.Color, d.Material }
+				end
+				d.Color = col
+				d.Material = Enum.Material.Neon
+			end
+		end
+	end
+	if mode == "Character" or mode == "Both" then
+		for _, d in ipairs(char:GetChildren()) do
+			if d:IsA("BasePart") and BODY_PARTS[d.Name] then
+				if not skinSaved[d] then
+					skinSaved[d] = { d.Color, d.Material }
+				end
+				d.Color = col
+			end
+		end
+	end
+	local adornee = nil
+	if (mode == "Weapon" or mode == "Both") and tool then
+		adornee = tool
+	elseif mode == "Character" or mode == "Both" then
+		adornee = char
+	end
+	if adornee then
+		if not skinHL or not skinHL.Parent then
+			skinHL = inst("Highlight", {
+				Name = "KersoSkin",
+				FillTransparency = 0.35,
+				OutlineTransparency = 0.15,
+				DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+				Parent = gui,
+			})
+		end
+		skinHL.Adornee = adornee
+		skinHL.FillColor = col
+		skinHL.OutlineColor = col
+	elseif skinHL then
+		skinHL.Adornee = nil
+	end
+end
+
+-- =========================================================
 -- movement
 -- =========================================================
 
@@ -1356,6 +1688,7 @@ end)
 local pAim = addTab("Aim")
 local pVis = addTab("Visuals")
 local pMov = addTab("Move")
+local pSkin = addTab("Skin")
 for i, t in ipairs(pages) do
 	bind(t.btn.MouseButton1Click, function()
 		selectTab(i)
@@ -1378,6 +1711,27 @@ W.slider(aimTune, "Sticky time", 0, 3, 0.1, S.aim, "sticky")
 W.switch(aimTune, "Visible check", S.aim, "vis")
 W.switch(aimTune, "Team check", S.aim, "team")
 W.switch(aimTune, "Show field of view", S.aim, "showFov", refreshFov)
+
+local rageCard = card(pAim, "Ragebot")
+W.switch(rageCard, "Enable ragebot", S.rage, "on", refreshFov)
+W.slider(rageCard, "Rage field of view", 40, 1200, 20, S.rage, "fov", refreshFov)
+W.slider(rageCard, "Rage range", 50, 1200, 25, S.rage, "range")
+W.switch(rageCard, "Auto shoot", S.rage, "auto")
+
+local silentCard = card(pAim, "Silent aim")
+W.switch(silentCard, "Enable silent aim", S.silent, "on")
+W.slider(silentCard, "Hitbox size", 1, 5, 0.1, S.silent, "size")
+W.slider(silentCard, "Hitbox range", 50, 900, 25, S.silent, "range")
+inst("TextLabel", {
+	Size = UDim2.new(1, 0, 0, 12),
+	BackgroundTransparency = 1,
+	Font = Enum.Font.Gotham,
+	TextSize = 10,
+	TextColor3 = C.dim,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	Text = "Expands enemy head hitboxes locally",
+	Parent = silentCard,
+})
 
 local espMain = card(pVis, "Player ESP")
 W.switch(espMain, "Enable ESP", S.esp, "on")
@@ -1415,6 +1769,21 @@ W.switch(jumpMain, "Enable infinite jump", S.mov, "infJump")
 W.switch(jumpMain, "Air only", S.mov, "airOnly")
 W.slider(jumpMain, "Jump cooldown", 0, 0.6, 0.01, S.mov, "jumpCd")
 
+local skinMain = card(pSkin, "Skin changer")
+W.switch(skinMain, "Enable skin changer", S.skin, "on")
+W.dropdown(skinMain, "Mode", { "Weapon", "Character", "Both" }, S.skin, "mode")
+W.dropdown(skinMain, "Color", { "Gold", "Teal", "Red", "Purple", "White", "Rainbow" }, S.skin, "color")
+inst("TextLabel", {
+	Size = UDim2.new(1, 0, 0, 12),
+	BackgroundTransparency = 1,
+	Font = Enum.Font.Gotham,
+	TextSize = 10,
+	TextColor3 = C.dim,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	Text = "Local visual only, others do not see it",
+	Parent = skinMain,
+})
+
 local misc = card(pMov, "Session")
 local unload
 W.button(misc, "Unload script", function()
@@ -1443,9 +1812,14 @@ unload = function()
 			end)
 		end
 		conns = {}
+		camRelease()
 		for pl in pairs(espState) do
 			dropEsp(pl)
 		end
+		for pl in pairs(silentState) do
+			dropSilent(pl)
+		end
+		skinRestore()
 		if gui then
 			gui:Destroy()
 		end
@@ -1466,7 +1840,12 @@ end)
 _G.Kerso = { unload = unload }
 
 RunService:BindToRenderStep("KersoAim", Enum.RenderPriority.Camera.Value + 1, function(dt)
-	updateAim(dt)
+	if S.rage.on then
+		rageStep(dt)
+	else
+		camRelease()
+		updateAim(dt)
+	end
 end)
 
 pcall(function()
@@ -1489,6 +1868,8 @@ end)
 
 bind(RunService.Heartbeat, function(dt)
 	updateEsp(dt)
+	silentStep(dt)
+	skinStep(dt)
 end)
 
 bind(Players.PlayerRemoving, function(pl)
