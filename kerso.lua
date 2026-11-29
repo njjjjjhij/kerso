@@ -88,9 +88,9 @@ local DEFAULTS = {
 		fov = 160,
 		smooth = 18,
 		pred = 0.08,
-		sticky = 0.4,
+		sticky = 1,
 		range = 600,
-		vis = true,
+		vis = false,
 		team = false,
 		showFov = true,
 	},
@@ -816,6 +816,9 @@ visibleTo = function(pl, part)
 	if not S.aim.vis then
 		return true
 	end
+	if not part then
+		return false
+	end
 	local c = cam()
 	if not c then
 		return true
@@ -827,10 +830,31 @@ visibleTo = function(pl, part)
 	if pl.Character then
 		ignore[#ignore + 1] = pl.Character
 	end
+	if c then
+		ignore[#ignore + 1] = c
+	end
 	rayParams.FilterDescendantsInstances = ignore
-	local origin = c.CFrame.Position
-	local hit = World:Raycast(origin, part.Position - origin, rayParams)
-	return hit == nil
+	local origins = { c.CFrame.Position }
+	local lchar = LP.Character
+	local lroot = lchar and lchar:FindFirstChild("HumanoidRootPart")
+	if lroot then
+		origins[#origins + 1] = lroot.Position
+	end
+	for _, origin in ipairs(origins) do
+		local dir = part.Position - origin
+		if dir.Magnitude < 0.6 then
+			return true
+		end
+		local hit = World:Raycast(origin, dir, rayParams)
+		if not hit then
+			return true
+		end
+		local block = hit.Instance
+		if block and block.Transparency and block.Transparency >= 0.85 then
+			return true
+		end
+	end
+	return false
 end
 
 aimSpot = function(pl)
@@ -892,6 +916,14 @@ local function screenOf(part)
 	return Vector2.new(sp.X, sp.Y)
 end
 
+local function screenCenter()
+	local c = cam()
+	if not c then
+		return nil
+	end
+	return Vector2.new(c.ViewportSize.X * 0.5, c.ViewportSize.Y * 0.5)
+end
+
 local function pickTarget()
 	local c = cam()
 	if not c then
@@ -921,6 +953,7 @@ local aimTarget = nil
 local aimToggle = false
 local nextScan = 0
 local nextSwitch = 0
+local lastAimCF = nil
 
 local function aimActive()
 	if not S.aim.on then
@@ -939,6 +972,7 @@ end
 local function updateAim(dt)
 	if not aimActive() then
 		aimTarget = nil
+		lastAimCF = nil
 		return
 	end
 	local now = os.clock()
@@ -949,20 +983,28 @@ local function updateAim(dt)
 		end
 	end
 	if not aimTarget and now >= nextScan then
-		nextScan = now + 0.05
+		nextScan = now + 0.04
 		aimTarget = pickTarget()
 		if aimTarget then
-			nextSwitch = now + math.max(S.aim.sticky, 0.1)
+			nextSwitch = now + math.max(S.aim.sticky, 0.15)
 		end
 	end
 	if aimTarget and now >= nextSwitch then
-		nextSwitch = now + math.max(S.aim.sticky, 0.1)
+		nextSwitch = now + math.max(S.aim.sticky, 0.15)
 		local better = pickTarget()
-		if better then
-			aimTarget = better
+		local center = screenCenter()
+		if better and better ~= aimTarget and center then
+			local heldPart = aimSpot(aimTarget)
+			local heldScreen = heldPart and screenOf(heldPart)
+			local newPart = aimSpot(better)
+			local newScreen = newPart and screenOf(newPart)
+			if newScreen and (not heldScreen or (newScreen - center).Magnitude < (heldScreen - center).Magnitude * 0.6) then
+				aimTarget = better
+			end
 		end
 	end
 	if not aimTarget then
+		lastAimCF = nil
 		return
 	end
 	local part = aimSpot(aimTarget)
@@ -980,7 +1022,9 @@ local function updateAim(dt)
 		return
 	end
 	local alpha = 1 - math.exp(-math.max(S.aim.smooth, 1) * math.clamp(dt, 0.001, 0.12))
-	c.CFrame = c.CFrame:Lerp(goal, math.clamp(alpha, 0, 1))
+	local wanted = c.CFrame:Lerp(goal, math.clamp(alpha, 0, 1))
+	lastAimCF = wanted
+	c.CFrame = wanted
 end
 
 -- =========================================================
@@ -1330,7 +1374,7 @@ W.slider(aimTune, "Field of view", 20, 500, 5, S.aim, "fov", refreshFov)
 W.slider(aimTune, "Range", 50, 1200, 25, S.aim, "range")
 W.slider(aimTune, "Smoothness", 2, 40, 1, S.aim, "smooth")
 W.slider(aimTune, "Prediction", 0, 0.4, 0.01, S.aim, "pred")
-W.slider(aimTune, "Sticky time", 0, 2, 0.05, S.aim, "sticky")
+W.slider(aimTune, "Sticky time", 0, 3, 0.1, S.aim, "sticky")
 W.switch(aimTune, "Visible check", S.aim, "vis")
 W.switch(aimTune, "Team check", S.aim, "team")
 W.switch(aimTune, "Show field of view", S.aim, "showFov", refreshFov)
@@ -1389,6 +1433,7 @@ unload = function()
 		if hum then
 			hum.WalkSpeed = 16
 		end
+		lastAimCF = nil
 		pcall(function()
 			RunService:UnbindFromRenderStep("KersoAim")
 		end)
@@ -1422,6 +1467,19 @@ _G.Kerso = { unload = unload }
 
 RunService:BindToRenderStep("KersoAim", Enum.RenderPriority.Camera.Value + 1, function(dt)
 	updateAim(dt)
+end)
+
+pcall(function()
+	if RunService.PreRender then
+		bind(RunService.PreRender, function()
+			if lastAimCF then
+				local c = cam()
+				if c then
+					c.CFrame = lastAimCF
+				end
+			end
+		end)
+	end
 end)
 
 bind(RunService.Stepped, function()
