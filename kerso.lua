@@ -155,22 +155,6 @@ inst("UIGradient", {
 	}),
 	Rotation = 90,
 }, icon)
-local iconPulse = inst("Frame", {
-	AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = UDim2.fromScale(0.5, 0.5),
-	Size = UDim2.fromScale(1, 1),
-	BackgroundColor3 = C.accent,
-	BackgroundTransparency = 1,
-	BorderSizePixel = 0,
-	ZIndex = -1,
-	Parent = icon,
-})
-round(iconPulse, 22)
-edge(iconPulse, C.accent, 1.5, 0.55)
-TweenService:Create(iconPulse, TweenInfo.new(1.6, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), {
-	Size = UDim2.fromScale(1.4, 1.4),
-	BackgroundTransparency = 0.7,
-}):Play()
 local iconText = inst("TextLabel", {
 	Size = UDim2.fromScale(1, 1),
 	BackgroundTransparency = 1,
@@ -194,10 +178,22 @@ round(win, 9)
 edge(win, C.line, 1, 0)
 local winScale = inst("UIScale", { Scale = 1 }, win)
 
+local shadow = inst("Frame", {
+	Size = UDim2.new(1, 14, 1, 14),
+	Position = UDim2.new(0, -7, 0, -5),
+	BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+	BackgroundTransparency = 0.65,
+	BorderSizePixel = 0,
+	ZIndex = 0,
+	Parent = win,
+})
+round(shadow, 12)
+
 local header = inst("Frame", {
 	Size = UDim2.new(1, 0, 0, 30),
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
+	ZIndex = 2,
 	Parent = win,
 })
 inst("TextLabel", {
@@ -246,6 +242,7 @@ local tabBar = inst("Frame", {
 	Position = UDim2.new(0, 9, 0, 30),
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
+	ZIndex = 2,
 	Parent = win,
 })
 inst("UIListLayout", {
@@ -259,6 +256,7 @@ local bodyArea = inst("Frame", {
 	Position = UDim2.new(0, 9, 0, 58),
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
+	ZIndex = 2,
 	Parent = win,
 })
 
@@ -312,15 +310,17 @@ local function selectTab(i)
 end
 
 local unloadBtn = inst("TextButton", {
-	Size = UDim2.fromOffset(48, 20),
-	Position = UDim2.new(1, -54, 0.5, -10),
+	Size = UDim2.fromOffset(52, 16),
+	Position = UDim2.new(1, -64, 0, 37),
 	BackgroundTransparency = 1,
 	AutoButtonColor = false,
 	Font = Enum.Font.Gotham,
 	TextSize = 10,
 	TextColor3 = C.dim,
+	TextXAlignment = Enum.TextXAlignment.Right,
 	Text = "unload",
-	Parent = tabBar,
+	ZIndex = 3,
+	Parent = win,
 })
 
 local fovRing = inst("Frame", {
@@ -448,7 +448,7 @@ end)
 -- widgets
 -- =========================================================
 
-local function card(parent, label)
+local function card(parent, title)
 	local c = inst("Frame", {
 		Size = UDim2.new(1, 0, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
@@ -465,7 +465,7 @@ local function card(parent, label)
 		PaddingLeft = UDim.new(0, 9),
 		PaddingRight = UDim.new(0, 9),
 	}, c)
-	if label then
+	if title then
 		inst("TextLabel", {
 			Size = UDim2.new(1, 0, 0, 11),
 			BackgroundTransparency = 1,
@@ -473,7 +473,7 @@ local function card(parent, label)
 			TextSize = 9,
 			TextColor3 = C.accent,
 			TextXAlignment = Enum.TextXAlignment.Left,
-			Text = string.upper(label),
+			Text = string.upper(title),
 			Parent = c,
 		})
 	end
@@ -489,9 +489,9 @@ local function row(parent, h)
 	})
 end
 
-local function label(parent, text, x, w)
+local function label(parent, text)
 	return inst("TextLabel", {
-		Size = UDim2.new(w or 1, x or 0, 1, 0),
+		Size = UDim2.new(1, 0, 1, 0),
 		BackgroundTransparency = 1,
 		Font = Enum.Font.Gotham,
 		TextSize = 11,
@@ -506,7 +506,7 @@ local W = {}
 
 function W.switch(parent, text, tbl, key, onChange)
 	local r = row(parent, 22)
-	local lab = label(r, text, 0, 1)
+	local lab = label(r, text)
 	lab.Size = UDim2.new(1, -36, 1, 0)
 	local track = inst("TextButton", {
 		Size = UDim2.fromOffset(26, 14),
@@ -558,7 +558,8 @@ function W.slider(parent, text, min, max, step, tbl, key, onChange)
 		BorderSizePixel = 0,
 		Parent = holder,
 	})
-	label(top, text, 0, 1).Size = UDim2.new(1, -64, 1, 0)
+	local lab = label(top, text)
+	lab.Size = UDim2.new(1, -64, 1, 0)
 	local val = inst("TextLabel", {
 		Size = UDim2.fromOffset(64, 13),
 		Position = UDim2.new(1, -64, 0, 0),
@@ -632,15 +633,15 @@ function W.slider(parent, text, min, max, step, tbl, key, onChange)
 		apply(min + (max - min) * frac, true)
 	end
 
-	local drag = false
+	local dragging = false
 	bind(track.InputBegan, function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			drag = true
+			dragging = true
 			fromX(input.Position.X)
 		end
 	end)
 	bind(UIS.InputChanged, function(input)
-		if not drag then
+		if not dragging then
 			return
 		end
 		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
@@ -649,7 +650,7 @@ function W.slider(parent, text, min, max, step, tbl, key, onChange)
 	end)
 	bind(UIS.InputEnded, function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			drag = false
+			dragging = false
 		end
 	end)
 
@@ -675,7 +676,7 @@ function W.dropdown(parent, text, options, tbl, key, onChange)
 		Parent = holder,
 	})
 	round(top, 5)
-	local lab = label(top, text, 0, 1)
+	local lab = label(top, text)
 	lab.Position = UDim2.new(0, 8, 0, 0)
 	lab.Size = UDim2.new(0.5, -8, 1, 0)
 	lab.TextColor3 = C.dim
@@ -745,7 +746,7 @@ function W.keybind(parent, text, tbl, key)
 		Parent = parent,
 	})
 	round(r, 5)
-	local lab = label(r, text, 0, 1)
+	local lab = label(r, text)
 	lab.Position = UDim2.new(0, 8, 0, 0)
 	lab.Size = UDim2.new(0.5, -8, 1, 0)
 	lab.TextColor3 = C.dim
@@ -937,15 +938,13 @@ end
 
 local function updateAim(dt)
 	if not aimActive() then
-		if aimTarget and os.clock() > nextSwitch then
-			aimTarget = nil
-		end
+		aimTarget = nil
 		return
 	end
 	local now = os.clock()
 	if aimTarget then
-		local part = aimSpot(aimTarget)
-		if not targetOk(aimTarget) or not part or not inRange(part) then
+		local held = aimSpot(aimTarget)
+		if not targetOk(aimTarget) or not held or not inRange(held) then
 			aimTarget = nil
 		end
 	end
@@ -1411,6 +1410,12 @@ end
 
 bind(unloadBtn.MouseButton1Click, function()
 	unload()
+end)
+bind(unloadBtn.MouseEnter, function()
+	unloadBtn.TextColor3 = C.text
+end)
+bind(unloadBtn.MouseLeave, function()
+	unloadBtn.TextColor3 = C.dim
 end)
 
 _G.Kerso = { unload = unload }
