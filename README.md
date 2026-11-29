@@ -1,0 +1,2 @@
+# kerso
+Kerso Script - Rivals
